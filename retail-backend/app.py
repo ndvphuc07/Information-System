@@ -20,6 +20,7 @@ from workspace import workspace_router
 from inventory import inventory_router
 from replenishment import replenishment_router
 from forecast import forecast_router
+from signals import signals_router
 from import_demo import import_demo, seed_default_accounts
 from storage import DATABASE, check_password, database, initialize, token_hash
 
@@ -274,6 +275,7 @@ def create_app(db_path=DATABASE):
     app.include_router(catalog_router(db_path, current_user, error))
     app.include_router(inventory_router(db_path, current_user, error))
     app.include_router(forecast_router(db_path, current_user, error))
+    app.include_router(signals_router(db_path, current_user, error))
     app.include_router(replenishment_router(db_path, current_user, error))
     app.include_router(workspace_router(db_path, current_user, error))
     app.include_router(admin_router(db_path, current_user, error))

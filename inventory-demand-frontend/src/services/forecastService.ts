@@ -6,15 +6,47 @@ export const methods = ['MEAN_7', 'MEAN_28', 'WEEKDAY_28'] as const;
 export type Method = typeof methods[number];
 export type SKU = { skuId: number; skuCode: string; skuName: string };
 export type DemandSKU = SKU & { firstDate: string | null; lastDate: string | null };
+export type SignalChannel = 'WEATHER' | 'TREND' | 'CALENDAR';
+export type SignalDriver = { channel: SignalChannel; impactPct: number; weightedPct?: number; note: string };
+export type SignalStatus = {
+  totalSignals: number;
+  byChannel: Record<SignalChannel, number>;
+  lastSyncedAt: string | null;
+  minDate: string | null;
+  maxDate: string | null;
+  spikeCount: number;
+  spikeThreshold: number;
+  sampleCsv: string;
+};
+export type SignalSyncResult = {
+  weatherSynced: boolean;
+  weatherSource: string;
+  weatherDays: number;
+  calendarSignals: number;
+  totalSignals: number;
+  spikeCount: number;
+  spikeThreshold: number;
+  lastSyncedAt: string;
+  warning: string | null;
+};
+export type SignalCsvImportResult = {
+  imported: number;
+  errors: { row: number; message: string }[];
+};
 export type ForecastInput = {
   skuId: number; asOfDate: string | null; horizonDays: number; method: Method;
   adjustmentPct: number; eventStart: string | null; eventEnd: string | null;
+  applyMarketSignals?: boolean;
 };
-export type Point = { date: string; baselineQty: number; forecastQty: number };
+export type Point = {
+  date: string; baselineQty: number; forecastQty: number;
+  marketSignalPct?: number; signalDrivers?: SignalDriver[];
+};
 export type ForecastResult = {
   sku: SKU; store: 'S01'; asOfDate: string; latestDataDate: string; trainingStart: string;
   method: Method; horizonDays: number; history: { date: string; qty: number | null; source: string | null }[];
   points: Point[]; baselineTotal: number; forecastTotal: number;
+  applyMarketSignals?: boolean; avgMarketSignalPct?: number;
 };
 export type Metric = { method: Method; mae: number; wapePct: number | null; biasPct: number | null };
 export type Evaluation = {
@@ -23,6 +55,7 @@ export type Evaluation = {
 };
 export type Scenario = Omit<ForecastInput, 'asOfDate'> & SKU & {
   scenarioId: number; name: string; asOfDate: string; createdAt: string; createdByUsername?: string;
+  avgMarketSignalPct?: number;
 };
 export type ScenarioDetail = Scenario & Pick<ForecastResult, 'points' | 'baselineTotal' | 'forecastTotal'>;
 export type CategoryEvaluationItem = { category: string; skuCount: number; bestMethod: Method; metrics: Metric[] };
@@ -193,4 +226,29 @@ export async function compareScenarios(leftId: number, rightId: number): Promise
       forecastTotalDiff: right.forecastTotal - left.forecastTotal,
     },
   };
+}
+
+
+export async function getSignalStatus(): Promise<SignalStatus> {
+  if (!USE_MOCK) return realFetch('/signals/status');
+  return {
+    totalSignals: 0,
+    byChannel: { WEATHER: 0, TREND: 0, CALENDAR: 0 },
+    lastSyncedAt: null, minDate: null, maxDate: null,
+    spikeCount: 0, spikeThreshold: 20, sampleCsv: '',
+  };
+}
+
+export async function syncMarketSignals(): Promise<SignalSyncResult> {
+  if (!USE_MOCK) return realFetch('/signals/sync', { method: 'POST' });
+  return {
+    weatherSynced: true, weatherSource: 'Open-Meteo (TP.HCM)', weatherDays: 16,
+    calendarSignals: 20, totalSignals: 36, spikeCount: 0, spikeThreshold: 20,
+    lastSyncedAt: new Date().toISOString(), warning: null,
+  };
+}
+
+export async function importSignalsCsv(csvText: string): Promise<SignalCsvImportResult> {
+  if (!USE_MOCK) return realFetch('/signals/import-csv', post({ csvText }));
+  return { imported: 0, errors: [] };
 }

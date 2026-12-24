@@ -1,0 +1,37 @@
+CREATE TABLE IF NOT EXISTS SIGNAL_CATEGORY_RULE (
+    ruleId INTEGER PRIMARY KEY,
+    categoryId INTEGER NOT NULL REFERENCES PRODUCT_CATEGORY ON DELETE CASCADE,
+    channel TEXT NOT NULL CHECK(channel IN ('WEATHER','TREND','CALENDAR')),
+    weight REAL NOT NULL CHECK(weight >= 0 AND weight <= 1),
+    rainImpactPct REAL NOT NULL DEFAULT 0,
+    heatImpactPct REAL NOT NULL DEFAULT 0,
+    trendSensitivity REAL NOT NULL DEFAULT 0.5,
+    saleImpactPct REAL NOT NULL DEFAULT 15,
+    minImpactPct REAL NOT NULL DEFAULT -30,
+    maxImpactPct REAL NOT NULL DEFAULT 50,
+    UNIQUE(categoryId, channel)
+);
+
+CREATE TABLE IF NOT EXISTS EXTERNAL_DEMAND_SIGNAL (
+    signalId INTEGER PRIMARY KEY,
+    signalDate TEXT NOT NULL,
+    channel TEXT NOT NULL CHECK(channel IN ('WEATHER','TREND','CALENDAR')),
+    scopeType TEXT NOT NULL CHECK(scopeType IN ('CATEGORY','SKU')),
+    categoryId INTEGER REFERENCES PRODUCT_CATEGORY ON DELETE CASCADE,
+    skuId INTEGER REFERENCES PRODUCT_SKU ON DELETE CASCADE,
+    rawValue REAL NOT NULL,
+    normalizedScore REAL NOT NULL,
+    impactPct REAL NOT NULL CHECK(impactPct BETWEEN -30 AND 50),
+    sourceNote TEXT NOT NULL DEFAULT '',
+    fetchedAt TEXT NOT NULL,
+    CHECK (
+        (scopeType = 'CATEGORY' AND categoryId IS NOT NULL AND skuId IS NULL) OR
+        (scopeType = 'SKU' AND skuId IS NOT NULL)
+    )
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS external_signal_uniq
+    ON EXTERNAL_DEMAND_SIGNAL(signalDate, channel, scopeType, COALESCE(categoryId, 0), COALESCE(skuId, 0));
+CREATE INDEX IF NOT EXISTS external_signal_date ON EXTERNAL_DEMAND_SIGNAL(signalDate);
+CREATE INDEX IF NOT EXISTS external_signal_cat ON EXTERNAL_DEMAND_SIGNAL(categoryId, signalDate);
+CREATE INDEX IF NOT EXISTS external_signal_sku ON EXTERNAL_DEMAND_SIGNAL(skuId, signalDate);

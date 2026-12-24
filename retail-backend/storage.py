@@ -34,6 +34,7 @@ def initialize(path=DATABASE):
         connection.executescript(Path(__file__).with_name("forecast.sql").read_text("utf-8"))
         connection.executescript(Path(__file__).with_name("replenishment.sql").read_text("utf-8"))
         connection.executescript(Path(__file__).with_name("workspace.sql").read_text("utf-8"))
+        connection.executescript(Path(__file__).with_name("signals.sql").read_text("utf-8"))
         # Backward-compatible migrations for existing SQLite databases
         _ensure_columns(connection, "SUPPLIER", [
             ("contactName", "TEXT"),
@@ -48,6 +49,14 @@ def initialize(path=DATABASE):
         ])
         _ensure_columns(connection, "INVENTORY_MOVEMENT", [
             ("supplierId", "INTEGER REFERENCES SUPPLIER"),
+        ])
+        _ensure_columns(connection, "PLANNING_SCENARIO", [
+            ("applyMarketSignals", "INTEGER NOT NULL DEFAULT 0"),
+            ("avgMarketSignalPct", "REAL NOT NULL DEFAULT 0"),
+        ])
+        _ensure_columns(connection, "DEMAND_FORECAST", [
+            ("marketSignalPct", "REAL NOT NULL DEFAULT 0"),
+            ("signalDrivers", "TEXT NOT NULL DEFAULT ''"),
         ])
         # Upgrade INVENTORY_MOVEMENT CHECK constraint if created before ADJUSTMENT support
         tbl_sql = connection.execute(

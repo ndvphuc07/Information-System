@@ -4,6 +4,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import os
+from signals import seed_calendar_signals
 from storage import DATABASE, database, hash_password, initialize
 
 DATASET = "s01-w01-demo-v2"
@@ -125,6 +126,7 @@ def import_demo(db_path=DATABASE, user_id=None):
             SELECT CAST(round(avg(x.leadTimeDays)) AS INTEGER)
             FROM PRODUCT_SUPPLIER x WHERE x.supplierId = SUPPLIER.supplierId
         ) WHERE defaultLeadTimeDays IS NULL""")
+        seed_calendar_signals(db)
         db.execute(
             "INSERT INTO DATA_IMPORT VALUES (?,?,?)",
             (DATASET, datetime.now(timezone.utc).isoformat(), user_id),

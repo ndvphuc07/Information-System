@@ -6,6 +6,8 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+import json
+from signals import compute_sku_daily_signals
 from storage import database
 
 Method = Literal["MEAN_7", "MEAN_28", "WEEKDAY_28"]
@@ -29,6 +31,7 @@ class ForecastInput(BaseModel):
     adjustmentPct: Annotated[float, Field(strict=True, ge=-100, le=300)] = 0
     eventStart: date | None = Field(default=None, ge=MIN_DATE, le=MAX_DATE)
     eventEnd: date | None = Field(default=None, ge=MIN_DATE, le=MAX_DATE)
+    applyMarketSignals: bool = False
 
     @model_validator(mode="after")
     def check_event(self):
@@ -102,12 +105,24 @@ def calculate(db, payload, error):
     if payload.eventStart and (payload.eventStart < future[0] or payload.eventEnd > future[-1]):
         raise error(422, "EVENT_OUTSIDE_HORIZON", "Event dates must fall within the forecast window.")
     fitted = fit(training, payload.method)
+    daily_signals = compute_sku_daily_signals(db, payload.skuId, future) if payload.applyMarketSignals else {}
     values = []
     for day in future:
+        iso = day.isoformat()
         baseline = fitted[day.weekday()]
+        sig = daily_signals.get(iso) if payload.applyMarketSignals else None
+        market_pct = float(sig["impactPct"]) if sig else 0.0
+        drivers = sig["drivers"] if sig else []
         applies = not payload.eventStart or payload.eventStart <= day <= payload.eventEnd
-        adjusted = baseline * (1 + payload.adjustmentPct / 100) if applies else baseline
-        values.append({"date": day.isoformat(), "baselineQty": baseline, "forecastQty": adjusted})
+        manual_mult = (1 + payload.adjustmentPct / 100) if applies else 1.0
+        adjusted = max(0.0, baseline * (1 + market_pct / 100) * manual_mult)
+        values.append({
+            "date": iso,
+            "baselineQty": baseline,
+            "marketSignalPct": round(market_pct, 2),
+            "signalDrivers": drivers,
+            "forecastQty": adjusted,
+        })
     recent_dates = days_after(cutoff - timedelta(days=28), 28)
     recent = [
         {"date": day.isoformat(), "qty": observations[day][0] if day in observations else None,
@@ -117,6 +132,8 @@ def calculate(db, payload, error):
     result = {"sku": sku, "store": "S01", "asOfDate": cutoff.isoformat(),
               "latestDataDate": max(observations).isoformat(), "trainingStart": min(training).isoformat(),
               "method": payload.method, "horizonDays": payload.horizonDays, "history": recent, "points": values,
+              "applyMarketSignals": payload.applyMarketSignals,
+              "avgMarketSignalPct": round(fmean(row["marketSignalPct"] for row in values), 2) if values else 0.0,
               "baselineTotal": ceil(sum(row["baselineQty"] for row in values)),
               "forecastTotal": ceil(sum(row["forecastQty"] for row in values))}
     return result, store_id
@@ -131,6 +148,7 @@ def score(actual, predicted):
 
 
 SCENARIO_SELECT = """SELECT s.scenarioId,s.name,s.asOfDate,s.horizonDays,s.method,s.adjustmentPct,
+    s.applyMarketSignals,s.avgMarketSignalPct,
     s.createdAt,s.eventStart,s.eventEnd,p.skuId,p.skuCode,p.skuName,u.username AS createdByUsername
     FROM PLANNING_SCENARIO s JOIN PRODUCT_SKU p USING(skuId)
     JOIN USER_ACCOUNT u ON s.createdBy=u.userId"""
@@ -157,7 +175,9 @@ def forecast_router(db_path, current_user, error):
                              (scenario_id, user_id)).fetchone()
         if row is None:
             raise error(404, "NOT_FOUND", "Scenario not found.")
-        return dict(row)
+        item = dict(row)
+        item['applyMarketSignals'] = bool(item.get('applyMarketSignals'))
+        return item
 
     def unique_name(db, name, user_id, ignored_id=0):
         if db.execute("""SELECT 1 FROM PLANNING_SCENARIO WHERE createdBy=? AND name=? COLLATE NOCASE
@@ -301,14 +321,14 @@ def forecast_router(db_path, current_user, error):
                 SCENARIO_SELECT + " WHERE (? IS NULL OR s.createdBy=?) ORDER BY s.scenarioId DESC LIMIT 20 OFFSET ?",
                 (owner_scope, owner_scope, (page - 1) * 20),
             ).fetchall()
-            return {"items": [dict(row) for row in rows], "total": total, "pageSize": 20}
+            return {"items": [{**dict(row), "applyMarketSignals": bool(row["applyMarketSignals"])} for row in rows], "total": total, "pageSize": 20}
 
     @router.get("/scenarios/compare")
     def compare_scenarios(leftId: Annotated[int, Query(ge=1)], rightId: Annotated[int, Query(ge=1)], user=Depends(evaluator)):
         owner_scope = None if user.role == OWNER else user.userId
         def load_full(db, sid):
             summary = scenario(db, sid, owner_scope)
-            pts = [dict(row) for row in db.execute("""SELECT forecastDate AS date,baselineQty,forecastQty
+            pts = [{**dict(row), "signalDrivers": json.loads(row["signalDrivers"]) if row["signalDrivers"] else []} for row in db.execute("""SELECT forecastDate AS date,baselineQty,marketSignalPct,signalDrivers,forecastQty
                 FROM DEMAND_FORECAST WHERE scenarioId=? ORDER BY forecastDate""", (sid,))]
             return {
                 **summary,
@@ -339,7 +359,7 @@ def forecast_router(db_path, current_user, error):
         with database(db_path) as db:
             db.execute("BEGIN")
             summary = scenario(db, scenario_id, owner_scope)
-            points = [dict(row) for row in db.execute("""SELECT forecastDate AS date,baselineQty,forecastQty
+            points = [{**dict(row), "signalDrivers": json.loads(row["signalDrivers"]) if row["signalDrivers"] else []} for row in db.execute("""SELECT forecastDate AS date,baselineQty,marketSignalPct,signalDrivers,forecastQty
                 FROM DEMAND_FORECAST WHERE scenarioId=? ORDER BY forecastDate""", (scenario_id,))]
             return {**summary, "points": points,
                     "baselineTotal": ceil(sum(point["baselineQty"] for point in points)),
@@ -353,13 +373,17 @@ def forecast_router(db_path, current_user, error):
             result, store_id = calculate(db, payload, error)
             stamp = datetime.now(timezone.utc).isoformat(timespec="microseconds")
             case_id = db.execute("""INSERT INTO PLANNING_SCENARIO
-                (createdBy,skuId,storeId,name,asOfDate,horizonDays,method,adjustmentPct,eventStart,eventEnd,createdAt)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?)""", (user.userId, payload.skuId, store_id, payload.name, result["asOfDate"],
+                (createdBy,skuId,storeId,name,asOfDate,horizonDays,method,adjustmentPct,eventStart,eventEnd,createdAt,applyMarketSignals,avgMarketSignalPct)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""", (user.userId, payload.skuId, store_id, payload.name, result["asOfDate"],
                 payload.horizonDays, payload.method, payload.adjustmentPct,
                 payload.eventStart.isoformat() if payload.eventStart else None,
-                payload.eventEnd.isoformat() if payload.eventEnd else None, stamp)).lastrowid
-            db.executemany("INSERT INTO DEMAND_FORECAST VALUES (?,?,?,?)",
-                           ((case_id, point["date"], point["baselineQty"], point["forecastQty"]) for point in result["points"]))
+                payload.eventEnd.isoformat() if payload.eventEnd else None, stamp,
+                int(payload.applyMarketSignals), result["avgMarketSignalPct"])).lastrowid
+            db.executemany(
+                "INSERT INTO DEMAND_FORECAST (scenarioId,forecastDate,baselineQty,forecastQty,marketSignalPct,signalDrivers) VALUES (?,?,?,?,?,?)",
+                ((case_id, point["date"], point["baselineQty"], point["forecastQty"],
+                  point["marketSignalPct"], json.dumps(point["signalDrivers"], ensure_ascii=False)) for point in result["points"]),
+            )
             return scenario(db, case_id, user.userId)
 
     @router.patch("/scenarios/{scenario_id}")
