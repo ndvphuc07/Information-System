@@ -1,0 +1,3 @@
+locationType,code,name,address,isActive,source
+STORE,S01,Saigon Flagship Store (S01),"123 Nguyen Hue, District 1, Ho Chi Minh City",true,synthetic
+WAREHOUSE,W01,Ho Chi Minh Central Warehouse (W01),"Lot B2, Tan Binh Industrial Park, Ho Chi Minh City",true,synthetic

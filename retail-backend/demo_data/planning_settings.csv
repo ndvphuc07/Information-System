@@ -1,0 +1,2 @@
+targetServiceLevel,zScore,trendSpikeThreshold,overstockThresholdPct,forecastErrorThreshold,forecastBiasThreshold,sessionIdleTimeoutMin,effectiveDate,source
+95,1.64485362695,2.0,50,25,15,30,2026-12-12,assumed

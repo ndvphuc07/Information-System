@@ -1,0 +1,4 @@
+scenario,skuCode,warehouseCode,storeCode,supplierCode,requestedQty,testDailyDemand,testDailyDemandStdDev,leadTimeDays,source,expected
+warehouse_to_store,SKU-1,W01,S01,,20,4,2,2,synthetic,"After approval and receipt, S01 available increases by 20 and W01 decreases by 20."
+high_velocity_low_stock_transfer,SKU-449,W01,S01,SUP01,28,9.07,6.79,3,synthetic,"SKU-449 has S01 stock 18 < ROP ~46, triggering LOW risk and transfer suggestion from W01."
+warehouse_low_stock_purchase,SKU-791,W01,S01,SUP02,53,7.87,7.94,7,synthetic,"SKU-791 has W01 stock 35 < ROP ~87, triggering LOW risk at warehouse W01."

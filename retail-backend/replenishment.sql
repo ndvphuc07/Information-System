@@ -1,0 +1,27 @@
+CREATE TABLE IF NOT EXISTS TRANSFER_REQUEST (
+    transferId INTEGER PRIMARY KEY,
+    requestId TEXT NOT NULL UNIQUE,
+    skuId INTEGER NOT NULL REFERENCES PRODUCT_SKU,
+    fromId INTEGER NOT NULL REFERENCES INVENTORY_LOCATION,
+    toId INTEGER NOT NULL REFERENCES INVENTORY_LOCATION,
+    quantity INTEGER NOT NULL CHECK(quantity BETWEEN 1 AND 1000000),
+    note TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('PENDING','CONFIRMED','APPROVED','REJECTED')),
+    requestedBy INTEGER NOT NULL REFERENCES USER_ACCOUNT,
+    requestedAt TEXT NOT NULL,
+    confirmedBy INTEGER REFERENCES USER_ACCOUNT,
+    confirmedAt TEXT,
+    decidedBy INTEGER REFERENCES USER_ACCOUNT,
+    decidedAt TEXT,
+    rejectionReason TEXT,
+    movementId INTEGER UNIQUE REFERENCES INVENTORY_MOVEMENT,
+    CHECK(fromId <> toId),
+    CHECK((confirmedAt IS NULL) = (confirmedBy IS NULL)),
+    CHECK((decidedAt IS NULL) = (decidedBy IS NULL)),
+    CHECK(status NOT IN ('CONFIRMED','APPROVED') OR confirmedAt IS NOT NULL),
+    CHECK((status = 'APPROVED') = (movementId IS NOT NULL)),
+    CHECK((status = 'REJECTED') = (rejectionReason IS NOT NULL)),
+    CHECK((status IN ('APPROVED','REJECTED')) = (decidedAt IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS transfer_request_scope ON TRANSFER_REQUEST(requestedBy,status,transferId);
+CREATE INDEX IF NOT EXISTS transfer_request_pending ON TRANSFER_REQUEST(skuId,status);

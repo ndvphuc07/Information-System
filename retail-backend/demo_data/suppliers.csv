@@ -1,0 +1,6 @@
+supplierCode,supplierName,contactName,contactEmail,phone,isActive,source
+SUP01,Saigon Apparel Manufacturing,Nguyen Minh Tuan,tuan.nguyen@saigonapparel.vn,+84-28-3822-1101,true,synthetic
+SUP02,VietTex Garment Co.,Tran Thu Ha,ha.tran@viettex.vn,+84-28-3844-2202,true,synthetic
+SUP03,Mekong Denim & Bottoms,Le Hoang Nam,nam.le@mekongdenim.vn,+84-28-3866-3303,true,synthetic
+SUP04,Pacific Activewear Supply,Pham Ngoc Lan,lan.pham@pacificactive.vn,+84-28-3888-4404,true,synthetic
+SUP05,Binh Duong Textile Backup,Vo Quoc Bao,bao.vo@bdtextile.vn,+84-274-3755-5505,true,synthetic
