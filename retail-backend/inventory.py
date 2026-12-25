@@ -29,13 +29,19 @@ BALANCE = """
           FROM INVENTORY_MOVEMENT WHERE toId IS NOT NULL
     ), totals AS (
         SELECT skuId,locationId,sum(delta) AS delta FROM deltas GROUP BY skuId,locationId
+    ), po_incoming AS (
+        SELECT skuId, warehouseId AS locationId, sum(quantity) AS qty
+          FROM SUPPLIER_PURCHASE_ORDER
+         WHERE status = 'ORDERED'
+         GROUP BY skuId, warehouseId
     )
     SELECT p.skuId,p.skuCode,p.skuName,p.isActive,l.code AS location,
            b.snapshotDate,b.onHandQty+coalesce(t.delta,0) AS onHandQty,
-           b.reservedQty,b.incomingQty,
+           b.reservedQty,b.incomingQty+coalesce(po.qty,0) AS incomingQty,
            b.onHandQty+coalesce(t.delta,0)-b.reservedQty AS availableQty
       FROM base b JOIN PRODUCT_SKU p USING(skuId) JOIN INVENTORY_LOCATION l USING(locationId)
       LEFT JOIN totals t USING(skuId,locationId)
+      LEFT JOIN po_incoming po USING(skuId,locationId)
      WHERE b.latest=1
 """
 
@@ -160,6 +166,8 @@ def inventory_router(db_path, current_user, error):
             if payload.location != "S01" or payload.kind not in ("ISSUE", "ADJUSTMENT") or payload.supplierId is not None:
                 raise error(403, "FORBIDDEN", "Store staff can only record stock issues or adjustments at S01.")
         else:
+            if payload.kind == "RECEIPT" and payload.location != "W01":
+                raise error(422, "RECEIPT_WAREHOUSE_ONLY", "Receipts are only allowed at central warehouse W01.")
             if payload.location == "W01" and payload.kind == "RECEIPT":
                 if payload.supplierId is None:
                     raise error(422, "SUPPLIER_REQUIRED", "Supplier is required for warehouse receipts.")

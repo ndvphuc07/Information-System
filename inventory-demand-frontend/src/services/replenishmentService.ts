@@ -28,6 +28,19 @@ export type Transfer = {
   confirmedBy: string | null; decidedBy: string | null;
 };
 export type TransferInput = { requestId: string; skuId: number; quantity: number; note: string };
+export const poStatuses = ['ORDERED', 'RECEIVED', 'CANCELLED'] as const;
+export type POStatus = typeof poStatuses[number];
+export type PurchaseOrder = {
+  poId: number; skuId: number; skuCode: string; skuName: string;
+  supplierId: number; supplierCode: string; supplierName: string;
+  quantity: number; leadTimeDays: number; orderDate: string; expectedDate: string;
+  status: POStatus; receivedDate: string | null; delayDays: number;
+  isOverdue: boolean; overdueDays: number; note: string;
+  createdBy: string; createdAt: string; receivedBy: string | null; receivedAt: string | null;
+  movementId: number | null;
+};
+export type PurchaseOrderPage = Page<PurchaseOrder> & { overdueCount: number };
+export type PurchaseOrderInput = { skuId: number; supplierId: number; quantity: number; orderDate?: string; note?: string };
 type Page<T> = { items: T[]; total: number; pageSize: number };
 
 const mockTransfers = new Map<string, { value: Transfer; owner: number }>();
@@ -166,4 +179,28 @@ export async function decideTransfer(id: number, action: Decision, reason?: stri
     }
     return { ...item };
   } finally { deciding.delete(id); }
+}
+
+
+export async function listPurchaseOrders(q: string, status: POStatus | '', page: number): Promise<PurchaseOrderPage> {
+  if (!USE_MOCK) return realFetch(endpoint('purchase-orders', { q, status, page: String(page) }));
+  return { items: [], total: 0, pageSize: 20, overdueCount: 0 };
+}
+
+export async function createPurchaseOrder(input: PurchaseOrderInput): Promise<PurchaseOrder> {
+  if (!USE_MOCK) return realFetch('/replenishment/purchase-orders', post(input));
+  fail(501, 'NOT_IMPLEMENTED');
+}
+
+export async function receivePurchaseOrder(poId: number, receivedDate?: string, note?: string): Promise<PurchaseOrder> {
+  if (!USE_MOCK) return realFetch(`/replenishment/purchase-orders/${poId}/receive`, post({
+    ...(receivedDate ? { receivedDate } : {}),
+    ...(note ? { note } : {}),
+  }));
+  fail(501, 'NOT_IMPLEMENTED');
+}
+
+export async function cancelPurchaseOrder(poId: number): Promise<PurchaseOrder> {
+  if (!USE_MOCK) return realFetch(`/replenishment/purchase-orders/${poId}/cancel`, post({}));
+  fail(501, 'NOT_IMPLEMENTED');
 }

@@ -96,6 +96,58 @@ def next_order_and_receiving(lead_days: int | None, cutoff_str: str | None, rece
     return order_day.isoformat(), arrival.isoformat()
 
 
+
+
+POStatus = Literal["ORDERED", "RECEIVED", "CANCELLED"]
+
+
+class PurchaseOrderInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    skuId: Annotated[int, Field(strict=True, ge=1)]
+    supplierId: Annotated[int, Field(strict=True, ge=1)]
+    quantity: Annotated[int, Field(strict=True, ge=1, le=1_000_000)]
+    orderDate: date | None = None
+    note: Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)] = ""
+
+
+class PurchaseOrderReceiveInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    receivedDate: date | None = None
+    note: Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)] = ""
+
+
+PO_SELECT = """
+    SELECT po.poId, po.skuId, p.skuCode, p.skuName,
+           po.supplierId, s.supplierCode, s.supplierName,
+           po.quantity, po.leadTimeDays, po.orderDate, po.expectedDate,
+           po.status, po.receivedDate, po.delayDays, po.note,
+           po.createdAt, po.receivedAt, po.movementId,
+           cu.username AS createdBy, ru.username AS receivedBy
+      FROM SUPPLIER_PURCHASE_ORDER po
+      JOIN PRODUCT_SKU p USING(skuId)
+      JOIN SUPPLIER s USING(supplierId)
+      JOIN USER_ACCOUNT cu ON po.createdBy = cu.userId
+      LEFT JOIN USER_ACCOUNT ru ON po.receivedBy = ru.userId
+"""
+
+
+def _format_po(row):
+    item = dict(row)
+    today_vn = datetime.now(timezone(timedelta(hours=7))).date()
+    exp = date.fromisoformat(item["expectedDate"])
+    if item["status"] == "ORDERED":
+        overdue_days = max(0, (today_vn - exp).days)
+        item["overdueDays"] = overdue_days
+        item["isOverdue"] = overdue_days > 0
+    elif item["status"] == "RECEIVED":
+        item["overdueDays"] = int(item["delayDays"] or 0)
+        item["isOverdue"] = item["overdueDays"] > 0
+    else:
+        item["overdueDays"] = 0
+        item["isOverdue"] = False
+    return item
+
+
 def timestamp():
     return datetime.now(timezone.utc).isoformat(timespec="microseconds")
 
@@ -341,5 +393,111 @@ def replenishment_router(db_path, current_user, error):
                 db.execute("""UPDATE TRANSFER_REQUEST SET status='REJECTED',decidedBy=?,decidedAt=?,rejectionReason=?
                     WHERE transferId=?""", (user.userId, now, payload.reason, transfer_id))
             return get_request(db, transfer_id, user)
+
+    
+    def manager_or_owner(user=Depends(reader)):
+        if user.role not in (OWNER, MANAGER):
+            raise error(403, "FORBIDDEN", "Access denied.")
+        return user
+
+    @router.get("/purchase-orders", dependencies=[Depends(manager_or_owner)])
+    def list_purchase_orders(q: Search = "", status: POStatus | None = None, page: Page = 1):
+        query = PO_SELECT + """ WHERE (? IS NULL OR po.status=?)
+            AND (instr(lower(p.skuCode),lower(?))>0 OR instr(lower(p.skuName),lower(?))>0 OR instr(lower(s.supplierName),lower(?))>0)"""
+        params = (status, status, q.strip(), q.strip(), q.strip())
+        with database(db_path) as db:
+            db.execute("BEGIN")
+            total = db.execute(f"SELECT count(*) FROM ({query})", params).fetchone()[0]
+            rows = db.execute(query + " ORDER BY CASE WHEN po.status='ORDERED' THEN 0 ELSE 1 END, po.poId DESC LIMIT ? OFFSET ?",
+                              (*params, PAGE_SIZE, (page - 1) * PAGE_SIZE)).fetchall()
+            overdue_count = db.execute(
+                "SELECT count(*) FROM SUPPLIER_PURCHASE_ORDER WHERE status='ORDERED' AND expectedDate < ?",
+                (datetime.now(timezone(timedelta(hours=7))).date().isoformat(),),
+            ).fetchone()[0]
+        return {"items": [_format_po(r) for r in rows], "total": total, "pageSize": PAGE_SIZE, "overdueCount": overdue_count}
+
+    @router.post("/purchase-orders", status_code=201)
+    def create_purchase_order(payload: PurchaseOrderInput, user=Depends(manager)):
+        with database(db_path) as db:
+            db.execute("BEGIN IMMEDIATE")
+            wh = db.execute("SELECT locationId FROM INVENTORY_LOCATION WHERE code='W01'").fetchone()
+            if not wh:
+                raise error(404, "STOCK_NOT_FOUND", "Warehouse W01 not found.")
+            sku = db.execute("SELECT skuId, isActive FROM PRODUCT_SKU WHERE skuId=?", (payload.skuId,)).fetchone()
+            if not sku:
+                raise error(404, "STOCK_NOT_FOUND", "SKU not found.")
+            if not sku["isActive"]:
+                raise error(409, "INACTIVE_SKU", "The SKU is inactive.")
+            sup = db.execute("SELECT supplierId, isActive, defaultLeadTimeDays FROM SUPPLIER WHERE supplierId=?", (payload.supplierId,)).fetchone()
+            if not sup:
+                raise error(404, "SUPPLIER_NOT_FOUND", "Supplier not found.")
+            if not sup["isActive"]:
+                raise error(409, "INACTIVE_SUPPLIER", "The supplier is inactive.")
+            link = db.execute(
+                "SELECT leadTimeDays FROM PRODUCT_SUPPLIER WHERE skuId=? AND supplierId=?",
+                (payload.skuId, payload.supplierId),
+            ).fetchone()
+            lead_days = int(link["leadTimeDays"]) if link else int(sup["defaultLeadTimeDays"] or 0)
+            ord_date = payload.orderDate or datetime.now(timezone(timedelta(hours=7))).date()
+            exp_date = ord_date + timedelta(days=lead_days)
+            po_id = db.execute(
+                """INSERT INTO SUPPLIER_PURCHASE_ORDER
+                (skuId, warehouseId, supplierId, quantity, leadTimeDays, orderDate, expectedDate, status, note, createdBy, createdAt)
+                VALUES (?,?,?,?,?,?,?,'ORDERED',?,?,?)""",
+                (payload.skuId, wh["locationId"], payload.supplierId, payload.quantity, lead_days,
+                 ord_date.isoformat(), exp_date.isoformat(), payload.note or "Đặt hàng bổ sung kho W01",
+                 user.userId, timestamp()),
+            ).lastrowid
+            row = db.execute(PO_SELECT + " WHERE po.poId=?", (po_id,)).fetchone()
+            return _format_po(row)
+
+    @router.post("/purchase-orders/{po_id}/receive")
+    def receive_purchase_order(po_id: int, payload: PurchaseOrderReceiveInput, user=Depends(manager)):
+        with database(db_path) as db:
+            db.execute("BEGIN IMMEDIATE")
+            po = db.execute("SELECT * FROM SUPPLIER_PURCHASE_ORDER WHERE poId=?", (po_id,)).fetchone()
+            if not po:
+                raise error(404, "NOT_FOUND", "Purchase order not found.")
+            if po["status"] != "ORDERED":
+                raise error(409, "INVALID_STATUS", "Purchase order is already closed.")
+            rec_date = payload.receivedDate or datetime.now(timezone(timedelta(hours=7))).date()
+            exp_date = date.fromisoformat(po["expectedDate"])
+            delay_days = max(0, (rec_date - exp_date).days)
+            receipt_note = payload.note or po["note"] or f"Nhận hàng đơn đặt #{po_id}"
+            if delay_days > 0:
+                receipt_note = f"{receipt_note} (Trễ lead time {delay_days} ngày)"
+            movement_id = record_movement(
+                db, error,
+                request_id=f"po:{po_id}",
+                kind="RECEIPT",
+                sku_id=po["skuId"],
+                origin=None,
+                destination="W01",
+                quantity=po["quantity"],
+                note=receipt_note[:300],
+                user_id=user.userId,
+                supplier_id=po["supplierId"],
+            )
+            db.execute(
+                """UPDATE SUPPLIER_PURCHASE_ORDER
+                SET status='RECEIVED', receivedDate=?, delayDays=?, receivedBy=?, receivedAt=?, movementId=?
+                WHERE poId=?""",
+                (rec_date.isoformat(), delay_days, user.userId, timestamp(), movement_id, po_id),
+            )
+            row = db.execute(PO_SELECT + " WHERE po.poId=?", (po_id,)).fetchone()
+            return _format_po(row)
+
+    @router.post("/purchase-orders/{po_id}/cancel")
+    def cancel_purchase_order(po_id: int, user=Depends(manager)):
+        with database(db_path) as db:
+            db.execute("BEGIN IMMEDIATE")
+            po = db.execute("SELECT * FROM SUPPLIER_PURCHASE_ORDER WHERE poId=?", (po_id,)).fetchone()
+            if not po:
+                raise error(404, "NOT_FOUND", "Purchase order not found.")
+            if po["status"] != "ORDERED":
+                raise error(409, "INVALID_STATUS", "Purchase order is already closed.")
+            db.execute("UPDATE SUPPLIER_PURCHASE_ORDER SET status='CANCELLED' WHERE poId=?", (po_id,))
+            row = db.execute(PO_SELECT + " WHERE po.poId=?", (po_id,)).fetchone()
+            return _format_po(row)
 
     return router

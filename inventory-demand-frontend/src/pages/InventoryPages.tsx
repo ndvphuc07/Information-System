@@ -171,7 +171,8 @@ function PostForm({ stock, storeOnly, onClose, onSuccess }: {
   stock: Stock; storeOnly: boolean; onClose: () => void; onSuccess: () => void;
 }) {
   const { nav, common, lang } = useLabels();
-  const [kind, setKind] = useState<ManualKind>(storeOnly ? 'ISSUE' : 'RECEIPT');
+  const canReceipt = !storeOnly && stock.location === 'W01';
+  const [kind, setKind] = useState<ManualKind>(canReceipt ? 'RECEIPT' : 'ISSUE');
   const [direction, setDirection] = useState<'IN' | 'OUT'>('IN');
   const [supplierOptions, setSupplierOptions] = useState<Array<{ supplierId: number; supplierCode: string; supplierName: string; isPreferred?: number }>>([]);
   const [supplierId, setSupplierId] = useState<number | ''>('');
@@ -245,7 +246,7 @@ function PostForm({ stock, storeOnly, onClose, onSuccess }: {
       <Field label={nav.kind}>
         <select value={kind} className={control}
           onChange={(event) => setKind(event.target.value as ManualKind)}>
-          {!storeOnly && <option value="RECEIPT">{nav.kinds.RECEIPT}</option>}
+          {canReceipt && <option value="RECEIPT">{nav.kinds.RECEIPT}</option>}
           <option value="ISSUE">{nav.kinds.ISSUE}</option>
           <option value="ADJUSTMENT">{nav.kinds.ADJUSTMENT}</option>
         </select>
